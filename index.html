@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar System - A-Frame</title>
+<script src="script/aframe.min.js"></script>
+<script>window.AFRAME || document.write('<script src="https://aframe.io/releases/1.4.0/aframe.min.js"><\/script>');</script>
+<style>
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  #load{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000010;color:#fff;z-index:20;font-size:18px;text-align:center;padding:20px}
+  #hud{position:fixed;top:10px;left:12px;color:#fff;z-index:5;pointer-events:none;text-shadow:0 1px 4px #000}
+  #hud b{font-size:18px}#hud div{font-size:12px;opacity:.85;margin-top:2px}
+  #bar{position:fixed;left:12px;bottom:12px;z-index:5;display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+    background:rgba(10,15,40,.8);padding:8px 10px;border-radius:12px;color:#fff;font-size:13px}
+  #bar button{background:#2b3a7a;color:#fff;border:0;border-radius:8px;padding:7px 10px;font-size:13px;cursor:pointer}
+  #bar input{width:90px}
+  #panel{position:fixed;top:12px;right:12px;width:min(340px,calc(100vw - 24px));max-height:72vh;overflow:auto;z-index:6;
+    background:rgba(10,15,40,.9);color:#fff;border-radius:14px;padding:14px 16px;box-sizing:border-box;border:1px solid #3a4a9a}
+  #panel[hidden]{display:none}
+  #panel h2{margin:0 0 2px;font-size:22px;letter-spacing:1px}
+  #panel .ty{color:#9fb3ff;font-size:13px;margin-bottom:8px}
+  #panel table{border-collapse:collapse;width:100%;font-size:13px}
+  #panel td{padding:4px 0;vertical-align:top;border-bottom:1px solid #26336e}
+  #panel td:first-child{color:#9fb3ff;width:38%;padding-right:8px}
+  #panel .fun{background:#1b2757;border-radius:8px;padding:8px 10px;font-size:13px;margin:10px 0 0}
+  #x{position:absolute;top:8px;right:10px;background:none;border:0;color:#fff;font-size:24px;cursor:pointer}
+  @media(max-width:640px){#panel{top:auto;bottom:70px;max-height:42vh}}
+</style>
+<script>
+window.TIME_SCALE = 1; window.PAUSED = false;
+
+// Spins/revolves an entity around its own Y axis (degrees per second)
+AFRAME.registerComponent('rotate-y', {
+  schema: { speed: { type: 'number', default: 10 } },
+  tick: function (t, dt) {
+    if (window.PAUSED) return;
+    this.el.object3D.rotation.y += THREE.MathUtils.degToRad(this.data.speed) * (Math.min(dt, 100) / 1000) * window.TIME_SCALE;
+  }
+});
+
+// Saturn's ring, with radial UVs so the ring texture wraps correctly
+AFRAME.registerComponent('planet-ring', {
+  schema: { inner: { type: 'number' }, outer: { type: 'number' }, src: { type: 'string' } },
+  init: function () {
+    var d = this.data, geo = new THREE.RingGeometry(d.inner, d.outer, 128, 1);
+    var pos = geo.attributes.position, uv = geo.attributes.uv;
+    for (var i = 0; i < pos.count; i++) {
+      var r = Math.sqrt(pos.getX(i) * pos.getX(i) + pos.getY(i) * pos.getY(i));
+      uv.setXY(i, (r - d.inner) / (d.outer - d.inner), 0.5);
+    }
+    var mat = new THREE.MeshBasicMaterial({ map: new THREE.TextureLoader().load(d.src), transparent: true, side: THREE.DoubleSide, depthWrite: false });
+    var mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    this.el.setObject3D('mesh', mesh);
+  }
+});
+
+// Click a body to open its info panel and fly the camera to it
+AFRAME.registerComponent('planet-info', {
+  schema: { key: { type: 'string' } },
+  init: function () {
+    var el = this.el, key = this.data.key;
+    el.addEventListener('click', function () { window.showBody(key, el); });
+    el.addEventListener('mouseenter', function () { document.body.style.cursor = 'pointer'; });
+    el.addEventListener('mouseleave', function () { document.body.style.cursor = ''; });
+  }
+});
+
+// Camera rig: scroll / pinch zoom, follow a clicked body, return to overview
+AFRAME.registerComponent('camera-rig', {
+  init: function () {
+    var self = this, V = THREE.Vector3;
+    this.mode = 'free'; this.target = null; this.dist = 20; this.minDist = 3;
+    this.home = new V(42, 42, 62);
+    this.tp = new V(); this.tmp = new V(); this.fw = new V();
+    this.el.object3D.rotation.order = 'YXZ';
+    window.addEventListener('wheel', function (e) {
+      if (e.target.closest && e.target.closest('#bar,#panel')) return;
+      e.preventDefault(); self.zoom(-e.deltaY * 0.05);
+    }, { passive: false });
+    var last = 0;
+    window.addEventListener('touchmove', function (e) {
+      if (e.touches.length === 2) {
+        var d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        if (last) self.zoom((d - last) * 0.15);
+        last = d;
+      }
+    }, { passive: true });
+    window.addEventListener('touchend', function () { last = 0; });
+    window.addEventListener('keydown', function (e) { if ('wasdWASD'.indexOf(e.key) > -1 && e.key.length === 1) self.mode = 'free'; });
+  },
+  resetLook: function () {
+    var cam = this.el.querySelector('[camera]'), lc = cam && cam.components['look-controls'];
+    if (lc && lc.pitchObject) { lc.pitchObject.rotation.x = 0; lc.yawObject.rotation.y = 0; }
+    if (cam) cam.object3D.position.set(0, 1.6, 0);
+  },
+  zoom: function (a) {
+    if (this.mode === 'follow') { this.dist = THREE.MathUtils.clamp(this.dist - a, this.minDist, 400); return; }
+    this.mode = 'free';
+    var o = this.el.object3D;
+    this.el.sceneEl.camera.getWorldDirection(this.fw);
+    o.position.addScaledVector(this.fw, a * (1 + o.position.length() / 50));
+    if (o.position.length() > 300) o.position.setLength(300);
+  },
+  focus: function (el, view) {
+    this.mode = 'follow'; this.target = el.object3D; this.dist = view; this.minDist = view * 0.35; this.resetLook();
+  },
+  overview: function () { this.mode = 'reset'; this.resetLook(); },
+  tick: function () {
+    var o = this.el.object3D;
+    if (this.mode === 'follow') {
+      this.target.getWorldPosition(this.tp);
+      this.tmp.set(0, 0.3, 1).normalize().multiplyScalar(this.dist).add(this.tp);
+      o.position.lerp(this.tmp, 0.1);
+      var dx = this.tp.x - o.position.x, dy = this.tp.y - o.position.y, dz = this.tp.z - o.position.z;
+      o.rotation.y = Math.atan2(-dx, -dz);
+      o.rotation.x = Math.atan2(dy, Math.sqrt(dx * dx + dz * dz));
+      o.rotation.z = 0;
+    } else if (this.mode === 'reset') {
+      o.position.lerp(this.home, 0.08);
+      var ty = ((0 - o.rotation.y + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+      o.rotation.y += ty * 0.08;
+      o.rotation.x += (THREE.MathUtils.degToRad(-32) - o.rotation.x) * 0.08;
+      if (o.position.distanceTo(this.home) < 0.3 && Math.abs(ty) < 0.01) {
+        o.position.copy(this.home); o.rotation.set(THREE.MathUtils.degToRad(-32), 0, 0); this.mode = 'free';
+      }
+    }
+  }
+});
+</script>
+</head>
+<body>
+<a-scene cursor="rayOrigin: mouse" raycaster="objects: .clickable" background="color: #000010">
+  <a-sky id="skyel" color="#000010" radius="900"></a-sky>
+  <a-light type="ambient" color="#667" intensity="0.5"></a-light>
+  <a-light type="point" position="0 0 0" intensity="2" decay="0" distance="0"></a-light>
+  <a-entity id="rig" camera-rig position="42 42 62" rotation="-32 0 0">
+    <a-camera wasd-controls="acceleration: 60" look-controls></a-camera>
+  </a-entity>
+</a-scene>
+
+<div id="load">Loading planets and textures&hellip;</div>
+<div id="hud"><b>Solar System</b><div>Tap/click a planet &bull; scroll or pinch to zoom &bull; WASD to move</div></div>
+<div id="bar">
+  <button id="pause">Pause</button>
+  <span>Speed <input id="spd" type="range" min="0" max="5" step="0.1" value="1"> <span id="spv">1.0x</span></span>
+  <button id="orb">Orbits: on</button>
+  <button id="home">Overview</button>
+</div>
+<div id="panel" hidden></div>
+
+<script>
+var L = ["Type", "Composition", "Diameter", "Distance from Sun", "Orbit (one year)", "Rotation (one day)", "Moons", "Temperature"];
+// k=key, n=name, r=radius, o=orbit radius, a=start angle, s=orbit speed, sp=spin speed, t=texture, ly=label y, w=label width, h=click radius, v=camera distance, d=facts, f=fun fact
+var P = [
+ {k:"sun",n:"SUN",v:40,d:["G-type main-sequence star","About 73% hydrogen and 25% helium (by mass)","1,392,700 km","0 (centre of the system)","About 230 million years around the galaxy","About 25 days (at the equator)","None","Surface about 5,500°C, core about 15 million°C"],f:"The Sun holds about 99.8% of all the mass in the solar system."},
+ {k:"mercury",n:"MERCURY",r:.9,o:13,a:-30,s:40,sp:20,t:"2k_mercury.jpg",ly:-2,h:2.2,v:7,d:["Terrestrial planet","Large iron core with a rocky mantle and crust","4,879 km","57.9 million km (0.39 AU)","88 Earth days","59 Earth days","0","-180°C to 430°C"],f:"The smallest planet, yet it has the shortest year. One day-night cycle (176 Earth days) lasts longer than its year."},
+ {k:"venus",n:"VENUS",r:1.6,o:18,a:30,s:30,sp:12,t:"2k_venus_atmosphere.jpg",ly:3,h:2.4,v:9,d:["Terrestrial planet","Rocky; dense atmosphere of about 96% carbon dioxide with sulfuric-acid clouds","12,104 km","108.2 million km (0.72 AU)","225 Earth days","243 Earth days (spins backwards)","0","About 465°C"],f:"Venus is the hottest planet, even hotter than Mercury, thanks to a runaway greenhouse effect."},
+ {k:"earth",n:"EARTH",r:1.7,o:24,a:-20,s:22,sp:30,t:"2k_earth_daymap.jpg",ly:-3,h:2.6,v:9,d:["Terrestrial planet","Iron-nickel core and rocky mantle; atmosphere 78% nitrogen, 21% oxygen; about 71% of the surface is water","12,742 km","149.6 million km (1 AU)","365.25 days","23 h 56 min","1 (the Moon)","Average about 15°C"],f:"Earth is the only place we know of that hosts life."},
+ {k:"moon",n:"MOON",v:3,d:["Natural satellite of Earth","Silicate rock crust and mantle with a small iron core","3,474 km","About 149.6 million km (384,400 km from Earth)","27.3 Earth days around Earth","27.3 days (tidally locked)","0","-173°C to 127°C"],f:"The Moon's gravity causes Earth's ocean tides, and we always see the same side of it."},
+ {k:"mars",n:"MARS",r:1.2,o:30,a:-45,s:17,sp:25,t:"2k_mars.jpg",ly:-2.6,h:2.2,v:8,d:["Terrestrial planet","Rocky; iron-oxide dust makes it red; thin atmosphere of about 95% carbon dioxide","6,779 km","227.9 million km (1.52 AU)","687 Earth days","24 h 37 min","2 (Phobos and Deimos)","Average about -63°C"],f:"Mars has Olympus Mons, a volcano about 22 km high, the tallest known in the solar system."},
+ {k:"jupiter",n:"JUPITER",r:4.5,o:40,a:8,s:10,sp:40,t:"2k_jupiter.jpg",ly:-6.5,w:18,h:5,v:24,d:["Gas giant","Mostly hydrogen and helium","139,820 km","778.5 million km (5.2 AU)","11.9 Earth years","About 9 h 56 min","90+","Cloud tops about -110°C"],f:"Jupiter is the largest planet, and its Great Red Spot is a storm bigger than Earth."},
+ {k:"saturn",n:"SATURN",r:3.6,o:52,a:40,s:7,sp:35,t:"2k_saturn.jpg",ly:6.5,w:16,h:5.5,v:26,d:["Gas giant","Mostly hydrogen and helium; rings made mainly of water ice","116,460 km","1.43 billion km (9.6 AU)","29.4 Earth years","About 10 h 33 min","200+","Cloud tops about -140°C"],f:"Saturn is less dense than water, so it would float in a big enough bathtub."},
+ {k:"uranus",n:"URANUS",r:2.4,o:63,a:-35,s:5,sp:20,t:"2k_uranus.jpg",ly:-4.3,w:16,h:3.2,v:15,d:["Ice giant","Hydrogen, helium and methane atmosphere over water, ammonia and methane ices","50,724 km","2.87 billion km (19.2 AU)","84 Earth years","17 h 14 min (spins backwards)","28","About -195°C"],f:"Uranus is tilted about 98 degrees, so it rolls around the Sun on its side."},
+ {k:"neptune",n:"NEPTUNE",r:2.3,o:73,a:28,s:3.5,sp:20,t:"2k_neptune.jpg",ly:4.3,w:16,h:3.2,v:15,d:["Ice giant","Hydrogen, helium and methane; the methane gives it its blue colour","49,244 km","4.50 billion km (30.1 AU)","165 Earth years","About 16 h","16","About -201°C"],f:"Neptune has the fastest winds in the solar system, reaching about 2,000 km/h."}
+];
+var INFO = {}; P.forEach(function (p) { INFO[p.k] = p; });
+
+var scene = document.querySelector("a-scene"), panel = document.getElementById("panel"), rig = document.getElementById("rig");
+function mk(tag, attrs, parent) { var e = document.createElement(tag); for (var k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; }
+var COL = {mercury:"#a89b8c",venus:"#d9a066",earth:"#2f6fd0",mars:"#c1440e",jupiter:"#c9a27e",saturn:"#e3cf9f",uranus:"#8fd3e0",neptune:"#3f5fd8"};
+// Colour first, texture applied when it arrives (planets still show if a texture fails)
+function tex(el, file) {
+  var go = function () {
+    new THREE.TextureLoader().load("texture/" + file, function (t) {
+      t.encoding = THREE.sRGBEncoding;
+      var m = el.getObject3D("mesh");
+      if (m) { m.material.map = t; m.material.color.set(0xffffff); m.material.needsUpdate = true; }
+    });
+  };
+  if (el.hasLoaded) go(); else el.addEventListener("loaded", go);
+}
+tex(document.getElementById("skyel"), "2k_stars_milky_way.jpg");
+function hit(r, key, parent) {
+  return mk("a-sphere", {radius: r, "class": "clickable", "planet-info": "key:" + key, material: "opacity:0;transparent:true;depthWrite:false", "segments-width": 12, "segments-height": 8}, parent);
+}
+function label(txt, y, w, parent) { mk("a-text", {value: txt, position: "0 " + y + " 0", align: "center", width: w, color: "#fff", "look-at": "[camera]"}, parent); }
+
+// Sun
+tex(mk("a-sphere", {radius: 8, material: "shader:flat;color:#ff9a1f", "rotate-y": "speed:4", "class": "clickable", "planet-info": "key:sun"}, scene), "2k_sun.jpg");
+label("SUN", -10.5, 28, scene);
+
+// Orbit lines
+[13, 18, 24, 30, 40, 52, 63, 73].forEach(function (r) {
+  mk("a-ring", {rotation: "-90 0 0", "radius-inner": r - .1, "radius-outer": r + .1, "segments-theta": 128, "class": "orbit-line",
+    material: "shader:flat;color:#8fa4d8;opacity:.45;transparent:true;side:double"}, scene);
+});
+
+// Planets (and the Moon around Earth)
+P.forEach(function (p) {
+  if (p.k === "sun" || p.k === "moon") return;
+  var pivot = mk("a-entity", {rotation: "0 " + p.a + " 0", "rotate-y": "speed:" + p.s}, scene);
+  var car = mk("a-entity", {position: p.o + " 0 0"}, pivot);
+  var body = p.k === "saturn" ? mk("a-entity", {rotation: "0 0 -18"}, car) : car;
+  tex(mk("a-sphere", {radius: p.r, material: "color:" + COL[p.k], "rotate-y": "speed:" + p.sp}, body), p.t);
+  if (p.k === "saturn") mk("a-entity", {"planet-ring": "inner:4.6; outer:8; src:texture/2k_saturn_ring_alpha.png"}, body);
+  label(p.n, p.ly, p.w || 14, car);
+  hit(p.h, p.k, car);
+  if (p.k === "earth") {
+    var mp = mk("a-entity", {rotation: "0 120 0", "rotate-y": "speed:90"}, car);
+    var mc = mk("a-entity", {position: "3.6 0 0"}, mp);
+    tex(mk("a-sphere", {radius: .45, material: "color:#bbbbbb"}, mc), "2k_moon.jpg");
+    label("MOON", 1.3, 8, mc);
+    hit(1.1, "moon", mc);
+  }
+});
+
+// Loading message
+var ld = document.getElementById("load");
+scene.addEventListener("renderstart", function () { ld.style.display = "none"; });
+setTimeout(function () { ld.style.display = "none"; }, 4000);
+
+// Info panel
+window.showBody = function (key, el) {
+  var p = INFO[key], rows = "";
+  for (var i = 0; i < L.length; i++) rows += "<tr><td>" + L[i] + "</td><td>" + p.d[i] + "</td></tr>";
+  panel.innerHTML = '<button id="x">&times;</button><h2>' + p.n + '</h2><div class="ty">' + p.d[0] + '</div><table>' + rows + '</table><p class="fun">&#128161; ' + p.f + '</p>';
+  panel.hidden = false;
+  document.getElementById("x").onclick = function () { panel.hidden = true; };
+  rig.components["camera-rig"].focus(el, p.v);
+};
+
+// Controls
+var pauseBtn = document.getElementById("pause"), spd = document.getElementById("spd"), spv = document.getElementById("spv"), orb = document.getElementById("orb"), orbitsOn = true;
+pauseBtn.onclick = function () { window.PAUSED = !window.PAUSED; pauseBtn.textContent = window.PAUSED ? "Play" : "Pause"; };
+spd.oninput = function () { window.TIME_SCALE = parseFloat(spd.value); spv.textContent = parseFloat(spd.value).toFixed(1) + "x"; };
+orb.onclick = function () {
+  orbitsOn = !orbitsOn; orb.textContent = "Orbits: " + (orbitsOn ? "on" : "off");
+  document.querySelectorAll(".orbit-line").forEach(function (e) { e.setAttribute("visible", orbitsOn); });
+};
+document.getElementById("home").onclick = function () { panel.hidden = true; rig.components["camera-rig"].overview(); };
+</script>
+</body>
+</html>
